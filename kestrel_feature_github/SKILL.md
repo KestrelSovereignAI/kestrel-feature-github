@@ -104,6 +104,15 @@
   - `repo` (string, optional): Repository or 'self' (default: self)
   - `max_results` (integer, optional): Maximum comments (default 30)
 
+## Tool-result cap
+
+`read_github_file` sizes each chunk to the host's tool-result cap, which `kestrel_feature_github/paging.py` (`tool_result_cap`) resolves itself rather than through the SDK, which has no shared helper for it. The contract it copies from kestrel-sovereign (`MAX_TOOL_RESULT_CHARS` in `kestrel_sovereign/kestrel_agent.py`, read by `orchestrator_result_cap()` in `kestrel_sovereign/features/base.py` and used by `features/paged_text.py`):
+
+- The cap is `int(KESTREL_MAX_TOOL_RESULT_CHARS)`, or 8000 when the variable is unset.
+- A result is measured as `len(json.dumps(...))` (default `ensure_ascii`) of `ToolResult.to_dict()` plus the wrapper's `tool` and `success` keys, and anything longer than the cap reaches the model only as a head-and-tail preview.
+
+A value that is empty, not an integer, or below 1 fails the read with an error naming the value; the 8000 default is not substituted. `tests/test_paging.py` (`TestHostCapContract`) pins this copy to the contract above. If kestrel-sovereign changes how it resolves or measures the cap, update `paging.py` and that test together, or chunks will be sized wrong and truncated again.
+
 ## Dependencies
 
 - Requires: kestrel-sovereign, httpx, pyyaml, aiosqlite

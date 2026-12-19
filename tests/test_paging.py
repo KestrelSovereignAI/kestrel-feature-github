@@ -1,6 +1,7 @@
 """Tests for the ranged-read helper behind read_github_file paging (#11)."""
 
 import json
+import os
 
 import pytest
 
@@ -8,6 +9,7 @@ from kestrel_sdk.tools.result import ToolResult
 
 from kestrel_feature_github.paging import (
     PageRequestError,
+    ToolResultCapError,
     paged_text_result,
     serialized_result_len,
     tool_result_cap,
@@ -16,6 +18,10 @@ from kestrel_feature_github.paging import (
 
 TOOL = "read_github_file"
 DATA = {"repo": "owner/repo", "path": "big.txt", "ref": "main"}
+
+#: Values of KESTREL_MAX_TOOL_RESULT_CHARS no chunk can be sized against:
+#: empty, non-numeric, zero and negative.
+BAD_CAPS = ["", "lots", "8k", "0", "-1", "-8000"]
 
 
 def _host_measure(result: ToolResult) -> int:
@@ -44,10 +50,40 @@ class TestToolResultCap:
         monkeypatch.delenv("KESTREL_MAX_TOOL_RESULT_CHARS")
         assert tool_result_cap() == 8000
 
-    def test_malformed_cap_fails_fast(self, monkeypatch):
-        monkeypatch.setenv("KESTREL_MAX_TOOL_RESULT_CHARS", "lots")
-        with pytest.raises(ValueError):
+    @pytest.mark.parametrize("raw", BAD_CAPS)
+    def test_bad_cap_raises_naming_the_value(self, monkeypatch, raw):
+        monkeypatch.setenv("KESTREL_MAX_TOOL_RESULT_CHARS", raw)
+        with pytest.raises(ToolResultCapError) as excinfo:
             tool_result_cap()
+        assert str(excinfo.value) == (
+            f"KESTREL_MAX_TOOL_RESULT_CHARS must be a positive integer, got {raw!r}"
+        )
+
+
+def _host_cap() -> int:
+    """The host's cap, written out independently of the code under test.
+
+    kestrel-sovereign's ``MAX_TOOL_RESULT_CHARS`` (``kestrel_agent.py``) is
+    ``int(os.environ.get("KESTREL_MAX_TOOL_RESULT_CHARS", "8000"))``.
+    """
+    return int(os.environ.get("KESTREL_MAX_TOOL_RESULT_CHARS", "8000"))
+
+
+class TestHostCapContract:
+    """Pins this copy of the cap to the contract kestrel-sovereign's
+    ``features/paged_text.py`` sizes against (see SKILL.md, "Tool-result
+    cap"): same variable, same default, same parse. A change to how the host
+    resolves the cap must change ``_host_cap`` and ``tool_result_cap``
+    together."""
+
+    def test_unset_is_host_default(self, monkeypatch):
+        monkeypatch.delenv("KESTREL_MAX_TOOL_RESULT_CHARS")
+        assert tool_result_cap() == _host_cap() == 8000
+
+    @pytest.mark.parametrize("raw", ["1", "2000", "8000", " 9000\n", "+500", "10_000"])
+    def test_positive_value_parsed_as_host_parses_it(self, monkeypatch, raw):
+        monkeypatch.setenv("KESTREL_MAX_TOOL_RESULT_CHARS", raw)
+        assert tool_result_cap() == _host_cap()
 
 
 class TestSerializedResultLen:
@@ -150,3 +186,13 @@ class TestPagedTextResult:
         result = _page("abc", offset=3)
         assert result.error is not None
         assert "the empty final chunk" in result.error
+
+    @pytest.mark.parametrize("raw", BAD_CAPS)
+    def test_bad_cap_fails_read_naming_the_value(self, monkeypatch, raw):
+        monkeypatch.setenv("KESTREL_MAX_TOOL_RESULT_CHARS", raw)
+        result = _page("abc", offset=1)
+        assert result.error == (
+            "read_github_file cannot read big.txt at main: "
+            f"KESTREL_MAX_TOOL_RESULT_CHARS must be a positive integer, got {raw!r}"
+        )
+        assert result.data == {**DATA, "offset": 1, "total_chars": 3}

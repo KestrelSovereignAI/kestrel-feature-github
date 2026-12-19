@@ -12,6 +12,10 @@ the next chunk starts (``next_offset``, ``None`` at the end). Offsets count the
 characters (code points) of the text, so the chunks of one text, joined in
 order, are that text exactly. An ``offset`` at or past the end returns an empty
 final chunk rather than an error.
+
+The cap is the host's ``KESTREL_MAX_TOOL_RESULT_CHARS``, resolved here the way
+the host resolves it; SKILL.md ("Tool-result cap") records that contract. A
+value that is not a positive integer fails the read and names the value.
 """
 
 import json
@@ -20,7 +24,9 @@ from typing import Any, Mapping, Optional
 
 from kestrel_sdk.tools.result import ToolResult
 
-# The host's own default for KESTREL_MAX_TOOL_RESULT_CHARS.
+# The variable the host reads its tool-result cap from, and the host's own
+# default for it when unset.
+TOOL_RESULT_CAP_ENV = "KESTREL_MAX_TOOL_RESULT_CHARS"
 _DEFAULT_TOOL_RESULT_CAP = 8000
 
 
@@ -28,16 +34,35 @@ class PageRequestError(ValueError):
     """A paged read's ``offset`` or ``limit`` is outside its valid range."""
 
 
+class ToolResultCapError(ValueError):
+    """``KESTREL_MAX_TOOL_RESULT_CHARS`` is set but not a positive integer."""
+
+
 def tool_result_cap() -> int:
     """The host's per-tool-result cap, ``KESTREL_MAX_TOOL_RESULT_CHARS``.
 
-    Read from the variable the host reads, so the two cannot drift: a result
-    whose JSON encoding is longer than the cap reaches the model only as a
-    preview.
+    Read from the variable the host reads and parsed as the host parses it
+    (``int`` of the value, 8000 when unset), so the two agree: a result whose
+    JSON encoding is longer than the cap reaches the model only as a preview.
+
+    Raises:
+        ToolResultCapError: The variable is set to a value that is empty,
+            not an integer, or below 1. No chunk can be sized against it, and
+            the default is not the cap the host was given, so it is not
+            substituted.
     """
-    return int(
-        os.getenv("KESTREL_MAX_TOOL_RESULT_CHARS", str(_DEFAULT_TOOL_RESULT_CAP))
-    )
+    raw = os.getenv(TOOL_RESULT_CAP_ENV)
+    if raw is None:
+        return _DEFAULT_TOOL_RESULT_CAP
+    try:
+        cap = int(raw)
+    except ValueError:
+        cap = None
+    if cap is None or cap < 1:
+        raise ToolResultCapError(
+            f"{TOOL_RESULT_CAP_ENV} must be a positive integer, got {raw!r}"
+        )
+    return cap
 
 
 def serialized_result_len(result: ToolResult, tool_name: str) -> int:
@@ -85,7 +110,8 @@ def paged_text_result(
     While characters remain, a chunk holds at least one, so following
     ``next_offset`` always reaches the end. A cap too small for even that
     fails the read and names the cap, since the host would replace any larger
-    result with its preview.
+    result with its preview. A cap that is not a positive integer fails the
+    read and names the value (see :func:`tool_result_cap`).
     """
     total = len(text)
     start = min(offset, total)
@@ -124,7 +150,13 @@ def paged_text_result(
             },
         )
 
-    cap = tool_result_cap()
+    try:
+        cap = tool_result_cap()
+    except ToolResultCapError as e:
+        return ToolResult.failed(
+            error=f"{tool_name} cannot read {subject}: {e}",
+            data={**data, "offset": start, "total_chars": total},
+        )
     # Serialized, every character takes at least one character, so no chunk
     # longer than the cap can fit: that bounds both the whole-window attempt
     # and the search, so a large file is never serialized whole.
@@ -151,7 +183,7 @@ def paged_text_result(
         return ToolResult.failed(
             error=(
                 f"{tool_name} cannot fit {what} of {subject} under the "
-                f"{cap:,}-character tool-result cap (KESTREL_MAX_TOOL_RESULT_CHARS)."
+                f"{cap:,}-character tool-result cap ({TOOL_RESULT_CAP_ENV})."
             ),
             data={**data, "offset": start, "total_chars": total},
         )
