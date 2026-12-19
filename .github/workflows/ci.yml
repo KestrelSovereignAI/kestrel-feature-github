@@ -87,6 +87,7 @@ jobs:
               'kestrel_feature_github/models.py',
               'kestrel_feature_github/cache.py',
               'kestrel_feature_github/ast_analyzer.py',
+              'kestrel_feature_github/paging.py',
           ]
           missing = [m for m in required if m not in names]
           if missing:
