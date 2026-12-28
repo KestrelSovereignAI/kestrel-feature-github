@@ -505,3 +505,38 @@ def test_parse_repo_url_encodes_injection_segments():
     for bad in ("../meta", "owner/..", "./x", "owner/.", "owner/"):
         with pytest.raises(GitHubClientError):
             client._parse_repo(bad)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ref,expected_path",
+    [
+        ("main", "/repos/owner/repo/git/trees/main"),
+        ("v1.2.3", "/repos/owner/repo/git/trees/v1.2.3"),
+        ("feature/x", "/repos/owner/repo/git/trees/feature/x"),
+        ("a#b", "/repos/owner/repo/git/trees/a%23b"),
+        ("a?b", "/repos/owner/repo/git/trees/a%3Fb"),
+        ("%2e%2e", "/repos/owner/repo/git/trees/%252e%252e"),
+    ],
+)
+async def test_a_tree_ref_stays_inside_the_repos_tree_path(ref, expected_path):
+    http = AsyncMock()
+    http.get = AsyncMock(return_value=_MockResponse(200, {"tree": []}))
+    with patch.object(GitHubClient, "_get_client", return_value=http):
+        await GitHubClient().get_tree("owner/repo", ref)
+    assert http.get.call_args.args[0] == expected_path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ref", ["../../../../user", "main/../../..", "a//b", "", ".", "main/."]
+)
+async def test_a_tree_ref_that_would_leave_the_repo_is_refused_before_any_request(ref):
+    http = AsyncMock()
+    http.get = AsyncMock(return_value=_MockResponse(200, {"tree": []}))
+    with (
+        patch.object(GitHubClient, "_get_client", return_value=http),
+        pytest.raises(GitHubClientError),
+    ):
+        await GitHubClient().get_tree("owner/repo", ref)
+    http.get.assert_not_called()

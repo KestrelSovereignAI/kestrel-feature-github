@@ -133,6 +133,19 @@ class GitHubClient:
                 )
         return quote(owner, safe=""), quote(repo_name, safe="")
 
+    def _encode_ref(self, ref: str) -> str:
+        """Encode a branch, tag or commit SHA for use as REST path segments.
+
+        A branch name may contain ``/``, so the ref is split on it and each
+        segment is encoded on its own. Git forbids empty, ``.`` and ``..``
+        segments in a ref name, and httpx would collapse the last two into
+        path traversal, so they are refused rather than encoded.
+        """
+        segments = ref.split("/")
+        if any(seg in ("", ".", "..") for seg in segments):
+            raise GitHubClientError(f"Invalid ref: {ref!r}")
+        return "/".join(quote(seg, safe="") for seg in segments)
+
     async def get_file_content(
         self,
         repo: str,
@@ -358,7 +371,7 @@ class GitHubClient:
         owner, repo_name = self._parse_repo(repo)
         client = await self._get_client()
 
-        url = f"/repos/{owner}/{repo_name}/git/trees/{ref}"
+        url = f"/repos/{owner}/{repo_name}/git/trees/{self._encode_ref(ref)}"
         params = {"recursive": "1"} if recursive else {}
 
         response = await client.get(url, params=params)
