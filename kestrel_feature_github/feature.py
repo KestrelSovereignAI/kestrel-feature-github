@@ -16,7 +16,7 @@ from .ast_analyzer import ASTAnalyzer
 from .cache import GitHubCache
 from .client import GitHubClient, GitHubClientError
 from .models import ComponentManifest, FileType
-from .paging import PageRequestError, page_issue_result, paged_text_result, validate_page
+from .paging import PageRequestError, page_issue_result, paged_text_result, validate_continuation, validate_page
 from .stale_work import classify_stale_work
 from .stalled_sweep_source import (
     SOURCE_NAME as STALLED_SWEEP_SOURCE_NAME,
@@ -1017,6 +1017,10 @@ Use `list_source_components` to see the feature components that make up this age
         Returns:
             Formatted issue details
         """
+        try:
+            validate_continuation(offset, content_sha256)
+        except PageRequestError as error:
+            return ToolResult.failed(error=str(error))
         repo = self._resolve_repo(repo)
 
         try:
@@ -1073,7 +1077,7 @@ Use `list_source_components` to see the feature components that make up this age
 
     @tool(
         name="get_github_issue_comments",
-        description="Read issue comments. Finish a result via offset and content_sha256 before advancing page.",
+        description="Read issue comments (max_results 1–100). Finish a result via offset and content_sha256 before advancing page.",
         category=ToolCategory.DATA_ACCESS,
     )
     async def get_github_issue_comments(
@@ -1090,7 +1094,7 @@ Use `list_source_components` to see the feature components that make up this age
         Args:
             issue_number: Issue number
             repo: Repository in 'owner/repo' format, or 'self' for agent's own repo
-            max_results: Maximum number of comments to return
+            max_results: Number of comments per API page (1–100)
             page: One-based GitHub API page, independent of offset
             offset: Continue the result JSON from next_offset
             content_sha256: Pin the version from the first chunk
@@ -1098,6 +1102,10 @@ Use `list_source_components` to see the feature components that make up this age
         Returns:
             Formatted comment list
         """
+        try:
+            validate_continuation(offset, content_sha256)
+        except PageRequestError as error:
+            return ToolResult.failed(error=str(error))
         repo = self._resolve_repo(repo)
 
         if type(page) is not int or page < 1:
@@ -1114,7 +1122,7 @@ Use `list_source_components` to see the feature components that make up this age
 
         lines = [f"# Comments on #{issue_number} in {repo}\n"]
         if not comments:
-            lines = [f"No comments on issue #{issue_number} in {repo} (page {page})"]
+            lines = [f"No comments on page {page} for #{issue_number} in {repo}"]
         for comment in comments:
             author = comment.get("user", {}).get("login", "unknown")
             created = comment.get("created_at", "")[:10]

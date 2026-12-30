@@ -59,14 +59,24 @@ def _wire_result(result: ToolResult, tool_name: str) -> dict:
     return {**result.to_dict(), "tool": tool_name}
 
 
+def validate_continuation(offset: int, content_sha256: str) -> None:
+    """Reject malformed continuations before spending a GitHub request."""
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise PageRequestError("offset must be a non-negative integer.")
+    if offset and not content_sha256:
+        raise PageRequestError("Continuation requires content_sha256 from the first page.")
+    if not isinstance(content_sha256, str) or (
+        content_sha256 and (
+            len(content_sha256) != 64 or any(c not in "0123456789abcdef" for c in content_sha256)
+        )
+    ):
+        raise PageRequestError("content_sha256 must be the digest from the first page.")
+
+
 def page_issue_result(
     result: ToolResult, *, tool_name: str, offset: int, content_sha256: str
 ) -> ToolResult:
     """Read a stable slice of the entire successful wire result, including metadata."""
-    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-        return ToolResult.failed(error="offset must be a non-negative integer.")
-    if offset and not content_sha256:
-        return ToolResult.failed(error="Continuation requires content_sha256 from the first page.")
     text = json.dumps(_wire_result(result, tool_name))
     if not content_sha256 and serialized_result_len(result, tool_name) <= tool_result_cap():
         return result

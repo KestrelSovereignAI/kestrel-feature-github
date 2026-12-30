@@ -43,9 +43,21 @@ def issue_source(tmp_path, monkeypatch):
             thread.join()
 
 
+async def expected_issue_result(tool, args, source, body):
+    # Establish the independent SDK wire shape from the same document
+    # with a one-word body. The result cap stays unchanged throughout.
+    original = source.read_text()
+    source.write_text(original.replace(json.dumps(body), '"PLACEHOLDER"'))
+    reference = await tool.execute(**args)
+    assert reference["confirmation"].count("PLACEHOLDER") == 1
+    reference["confirmation"] = reference["confirmation"].replace("PLACEHOLDER", body)
+    source.write_text(original)
+    return reference
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name,number", [("get_github_issue", 1), ("get_github_issue_comments", 2)])
-async def test_read_issue_wire_through_final_byte(issue_source, name, number):
+async def test_read_issue_wire_through_final_byte(issue_source, name, number, monkeypatch):
     url, issue, comments, body, paths = issue_source
     feature = GitHubFeature()
     client = GitHubClient(token="local-fixture")
@@ -56,6 +68,8 @@ async def test_read_issue_wire_through_final_byte(issue_source, name, number):
     if number == 2:
         args.update(page=3, max_results=1)
     try:
+        reference = await expected_issue_result(tool, args, issue if number == 1 else comments, body)
+        paths.clear()
         first = await tool.execute(**args)
         assert first["status"] == "ok", first
         page = first["data"]
@@ -80,7 +94,14 @@ async def test_read_issue_wire_through_final_byte(issue_source, name, number):
         assert hashlib.sha256(wire.encode()).hexdigest() == digest
         full = json.loads(wire)
         assert full["tool"] == name and body in full["confirmation"]
-        assert set(full) == set(first)
+        assert wire.encode() == json.dumps(reference).encode()
+        for bad in (total, total + 1):
+            invalid = await tool.execute(**args, offset=bad, content_sha256=digest)
+            assert invalid["status"] == "error" and "offset" in invalid["error"]
+        with monkeypatch.context() as tiny:
+            tiny.setenv("KESTREL_MAX_TOOL_RESULT_CHARS", "100")
+            refused = await tool.execute(**args)
+            assert refused["status"] == "error" and "cannot fit" in refused["error"]
         assert len(paths) > 1
         if number == 2:
             assert full["data"]["next_page"] == 4
@@ -95,8 +116,11 @@ async def test_read_issue_wire_through_final_byte(issue_source, name, number):
         stale = await tool.execute(**args, offset=offset, content_sha256=digest)
         assert stale["status"] == "error" and "changed" in stale["error"]
         assert "content" not in (stale.get("data") or {})
+        before = len(paths)
+        assert (await tool.execute(**args, offset=offset, content_sha256="bad"))["status"] == "error"
         assert (await tool.execute(**args, offset=offset))["status"] == "error"
         assert (await tool.execute(**args, offset=-1))["status"] == "error"
+        assert len(paths) == before
         small = await tool.execute(**args)
         assert small["status"] == "ok" and "next_offset" not in small["data"]
     finally:
