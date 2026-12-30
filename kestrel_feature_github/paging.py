@@ -14,6 +14,7 @@ order, are that text exactly. An ``offset`` at or past the end returns an empty
 final chunk rather than an error.
 """
 
+import hashlib
 import json
 import os
 from typing import Any, Mapping, Optional
@@ -49,7 +50,38 @@ def serialized_result_len(result: ToolResult, tool_name: str) -> int:
     the BMP twelve (a ``\\uXXXX`` surrogate pair), so a raw character count
     understates the size several-fold.
     """
-    return len(json.dumps({**result.to_dict(), "tool": tool_name, "success": True}))
+    return len(json.dumps({**_wire_result(result, tool_name), "success": True}))
+
+
+def _wire_result(result: ToolResult, tool_name: str) -> dict:
+    # The SDK emits status and tool. Reserve the extra success flag for
+    # sizing on hosts that add it, without inserting it into the source.
+    return {**result.to_dict(), "tool": tool_name}
+
+
+def page_issue_result(
+    result: ToolResult, *, tool_name: str, offset: int, content_sha256: str
+) -> ToolResult:
+    """Read a stable slice of the entire successful wire result, including metadata."""
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        return ToolResult.failed(error="offset must be a non-negative integer.")
+    if offset and not content_sha256:
+        return ToolResult.failed(error="Continuation requires content_sha256 from the first page.")
+    text = json.dumps(_wire_result(result, tool_name))
+    if not content_sha256 and serialized_result_len(result, tool_name) <= tool_result_cap():
+        return result
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    if content_sha256 and digest != content_sha256:
+        return ToolResult.failed(error=(
+            f"{tool_name} result changed. Discard prior pages and restart at offset=0 "
+            "without content_sha256."
+        ))
+    if offset >= len(text):
+        return ToolResult.failed(error="offset must point inside the result.")
+    return paged_text_result(
+        text, offset=offset, limit=None, tool_name=tool_name, subject="result JSON",
+        data={"content_sha256": digest},
+    )
 
 
 def validate_page(offset: int, limit: Optional[int]) -> None:
@@ -106,12 +138,12 @@ def paged_text_result(
                     f" That is fewer than limit={limit}, to fit the tool-result cap."
                 )
             if has_more:
-                confirmation += (
-                    f" More remains; call {tool_name} again with offset={end} "
-                    "for the next chunk."
-                )
+                confirmation += f" More remains; call {tool_name} again with offset={end}"
+                if "content_sha256" in data:
+                    confirmation += " and content_sha256 from this page, keeping all other arguments"
+                confirmation += " for the next chunk."
             else:
-                confirmation += " End of file."
+                confirmation += " End of result." if "content_sha256" in data else " End of file."
         return ToolResult.ok(
             confirmation=confirmation,
             data={
