@@ -16,7 +16,7 @@ from .ast_analyzer import ASTAnalyzer
 from .cache import GitHubCache
 from .client import GitHubClient, GitHubClientError
 from .models import ComponentManifest, FileType
-from .paging import PageRequestError, paged_text_result, validate_page
+from .paging import PageRequestError, page_issue_result, paged_text_result, validate_continuation, validate_page
 from .stale_work import classify_stale_work
 from .stalled_sweep_source import (
     SOURCE_NAME as STALLED_SWEEP_SOURCE_NAME,
@@ -996,23 +996,31 @@ Use `list_source_components` to see the feature components that make up this age
 
     @tool(
         name="get_github_issue",
-        description="Get details of a specific GitHub issue by number.",
+        description="Get a GitHub issue. Follow next_offset with offset and content_sha256 to finish long results.",
         category=ToolCategory.DATA_ACCESS,
     )
     async def get_github_issue(
         self,
         issue_number: int,
         repo: str = "self",
+        offset: int = 0,
+        content_sha256: str = "",
     ) -> ToolResult:
         """Get a specific issue.
 
         Args:
             issue_number: Issue number
             repo: Repository in 'owner/repo' format, or 'self' for agent's own repo
+            offset: Continue the result JSON from next_offset
+            content_sha256: Pin the version from the first chunk
 
         Returns:
             Formatted issue details
         """
+        try:
+            validate_continuation(offset, content_sha256)
+        except PageRequestError as error:
+            return ToolResult.failed(error=str(error))
         repo = self._resolve_repo(repo)
 
         try:
@@ -1047,7 +1055,7 @@ Use `list_source_components` to see the feature components that make up this age
         lines.append(f"**Comments:** {comments_count}")
         lines.append(f"\n---\n\n{body}")
 
-        return ToolResult.ok(
+        result = ToolResult.ok(
             "\n".join(lines),
             data={
                 "repo": repo,
@@ -1062,10 +1070,14 @@ Use `list_source_components` to see the feature components that make up this age
                 "url": issue.get("html_url"),
             },
         )
+        return page_issue_result(
+            result, tool_name="get_github_issue", offset=offset,
+            content_sha256=content_sha256,
+        )
 
     @tool(
         name="get_github_issue_comments",
-        description="Get comments on a specific GitHub issue.",
+        description="Read issue comments (max_results 1–100). Finish a result via offset and content_sha256 before advancing page.",
         category=ToolCategory.DATA_ACCESS,
     )
     async def get_github_issue_comments(
@@ -1073,33 +1085,44 @@ Use `list_source_components` to see the feature components that make up this age
         issue_number: int,
         repo: str = "self",
         max_results: int = 30,
+        page: int = 1,
+        offset: int = 0,
+        content_sha256: str = "",
     ) -> ToolResult:
         """Get comments on an issue.
 
         Args:
             issue_number: Issue number
             repo: Repository in 'owner/repo' format, or 'self' for agent's own repo
-            max_results: Maximum number of comments to return
+            max_results: Number of comments per API page (1–100)
+            page: One-based GitHub API page, independent of offset
+            offset: Continue the result JSON from next_offset
+            content_sha256: Pin the version from the first chunk
 
         Returns:
             Formatted comment list
         """
+        try:
+            validate_continuation(offset, content_sha256)
+        except PageRequestError as error:
+            return ToolResult.failed(error=str(error))
         repo = self._resolve_repo(repo)
+
+        if type(page) is not int or page < 1:
+            return ToolResult.failed(error="page must be a positive integer.")
+        if type(max_results) is not int or not 1 <= max_results <= 100:
+            return ToolResult.failed(error="max_results must be an integer between 1 and 100.")
 
         try:
             comments = await self.client.get_issue_comments(
-                repo, issue_number, per_page=max_results,
+                repo, issue_number, per_page=max_results, page=page,
             )
         except GitHubClientError as e:
             return ToolResult.failed(error=f"Could not get comments for issue #{issue_number}: {e}")
 
-        if not comments:
-            return ToolResult.ok(
-                f"No comments on issue #{issue_number} in {repo}",
-                data={"repo": repo, "number": issue_number, "count": 0},
-            )
-
         lines = [f"# Comments on #{issue_number} in {repo}\n"]
+        if not comments:
+            lines = [f"No comments on page {page} for #{issue_number} in {repo}"]
         for comment in comments:
             author = comment.get("user", {}).get("login", "unknown")
             created = comment.get("created_at", "")[:10]
@@ -1109,10 +1132,20 @@ Use `list_source_components` to see the feature components that make up this age
             lines.append(body)
             lines.append("")
 
-        lines.append(f"\n*{len(comments)} comment(s)*")
-        return ToolResult.ok(
+        if comments:
+            lines.append(f"\n*{len(comments)} comment(s) on page {page}*")
+        if len(comments) == max_results:
+            lines.append(f"More comments may exist. Request page={page + 1} with the same max_results.")
+        result = ToolResult.ok(
             "\n".join(lines),
-            data={"repo": repo, "number": issue_number, "count": len(comments)},
+            data={
+                "repo": repo, "number": issue_number, "count": len(comments),
+                "page": page, "next_page": page + 1 if len(comments) == max_results else None,
+            },
+        )
+        return page_issue_result(
+            result, tool_name="get_github_issue_comments", offset=offset,
+            content_sha256=content_sha256,
         )
 
     # --- Write tools (issues, PRs, comments, labels) ---

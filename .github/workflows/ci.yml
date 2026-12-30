@@ -146,6 +146,36 @@ jobs:
           uv run --no-sync pytest tests/ -v --tb=short
         timeout-minutes: 10
 
+  test-core-turn:
+    runs-on: ubuntu-latest
+    needs: lint-and-imports
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: KestrelSovereignAI/kestrel-sovereign
+          ref: 746ad56753708ae60a91f7fdd332ca8049c32b63
+          path: core
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+      - name: Read issues and comments through both Core turn loops
+        env:
+          KESTREL_SKIP_DOTENV: '1'
+        run: |
+          uv python install ${{ env.PYTHON_VERSION }}
+          export PYTHONPATH="$PWD:$PWD/tests"
+          # Use Core's test identity, storage isolation, and boot fixtures.
+          cp integration/issue_turn.py core/tests/unit/test_github_issue_turn.py
+          cd core
+          uv sync --locked --python ${{ env.PYTHON_VERSION }}
+          .venv/bin/python -m pytest -q tests/unit/test_github_issue_turn.py
+
   # The same suite against the lowest kestrel-sovereign-sdk pyproject.toml
   # admits. The SDK generates every tool's schema, and older SDKs map some
   # annotations differently (before 0.29, Optional[int] is advertised to the

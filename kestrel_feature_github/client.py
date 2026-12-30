@@ -632,12 +632,14 @@ class GitHubClient:
         repo: str,
         issue_number: int,
         per_page: int = 30,
+        page: int = 1,
     ) -> list[dict]:
         """Get comments on an issue.
 
         Args:
             repo: Repository in 'owner/repo' format
             issue_number: Issue number
+            page: One-based GitHub API page
             per_page: Number of results per page (max 100)
 
         Returns:
@@ -651,7 +653,7 @@ class GitHubClient:
 
         response = await client.get(
             f"/repos/{owner}/{repo_name}/issues/{issue_number}/comments",
-            params={"per_page": min(per_page, 100)},
+            params={"per_page": min(per_page, 100), "page": page},
         )
 
         if response.status_code == 404:
