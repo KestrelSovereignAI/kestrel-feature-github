@@ -32,3 +32,19 @@ async def test_each_comment_renders_and_reports_its_id(monkeypatch):
     assert text.index("comment 8239829975") < text.index("first")
     assert text.index("first") < text.index("comment 8241033786") < text.index("second")
     assert result.data["comment_ids"] == [8239829975, 8241033786]
+
+
+@pytest.mark.asyncio
+async def test_a_comment_without_an_id_gets_no_id_in_its_heading(monkeypatch):
+    monkeypatch.setenv("KESTREL_MAX_TOOL_RESULT_CHARS", "8000")
+    feature = GitHubFeature()
+    feature._client = _Comments([
+        {"user": {"login": "alice"}, "created_at": "2026-12-30T23:57:00Z", "body": "no id"},
+    ])
+    result = await feature.get_github_issue_comments(
+        issue_number=119, repo="local/tests", max_results=30, page=1,
+    )
+    assert result.error is None, result.error
+    assert "## @alice (2026-12-30)\n" in result.confirmation
+    assert "comment None" not in result.confirmation
+    assert result.data["comment_ids"] == [None]

@@ -1133,7 +1133,10 @@ Use `list_source_components` to see the feature components that make up this age
 
             # The id lets a reader cite the comment it read, and find its own
             # post again after writing one (#16).
-            lines.append(f"## @{author} ({created}) comment {comment_id}\n")
+            heading = f"## @{author} ({created})"
+            if comment_id is not None:
+                heading += f" comment {comment_id}"
+            lines.append(f"{heading}\n")
             lines.append(body)
             lines.append("")
 
