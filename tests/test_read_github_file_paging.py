@@ -221,6 +221,37 @@ class TestOffsetAndLimit:
         assert "Error reading big.txt" in result.error
 
 
+class TestBadCap:
+    """A KESTREL_MAX_TOOL_RESULT_CHARS that is empty, non-numeric or not
+    positive fails the read, naming the value, instead of crashing it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw", ["", "lots", "0", "-1"])
+    async def test_bad_cap_fails_read_naming_the_value(self, feature, monkeypatch, raw):
+        monkeypatch.setenv("KESTREL_MAX_TOOL_RESULT_CHARS", raw)
+        with patch.object(GitHubClient, "get_file_content", return_value=_file(MIXED_50K)):
+            # Network path, then cache path.
+            for _ in range(2):
+                result = await feature.read_github_file(repo="self", path=PATH)
+                assert result.error is not None
+                assert (
+                    f"KESTREL_MAX_TOOL_RESULT_CHARS must be a positive integer, got {raw!r}"
+                    in result.error
+                )
+                assert "content" not in result.data
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw", ["", "lots", "0", "-1"])
+    async def test_registered_tool_reports_bad_cap(self, feature, monkeypatch, raw):
+        monkeypatch.setenv("KESTREL_MAX_TOOL_RESULT_CHARS", raw)
+        with patch.object(GitHubClient, "get_file_content", return_value=_file(MIXED_50K)):
+            payload = await _registered_tool(feature).execute(repo="self", path=PATH)
+
+        assert payload.get("status") == "error", payload
+        assert repr(raw) in payload["error"]
+        assert "KESTREL_MAX_TOOL_RESULT_CHARS" in payload["error"]
+
+
 def _registered_tool(feature):
     return {t.name: t for t in feature.get_tools()}[TOOL]
 
