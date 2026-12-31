@@ -1123,12 +1123,20 @@ Use `list_source_components` to see the feature components that make up this age
         lines = [f"# Comments on #{issue_number} in {repo}\n"]
         if not comments:
             lines = [f"No comments on page {page} for #{issue_number} in {repo}"]
+        comment_ids = []
         for comment in comments:
             author = comment.get("user", {}).get("login", "unknown")
             created = comment.get("created_at", "")[:10]
             body = comment.get("body", "")
+            comment_id = comment.get("id")
+            comment_ids.append(comment_id)
 
-            lines.append(f"## @{author} ({created})\n")
+            # The id lets a reader cite the comment it read, and find its own
+            # post again after writing one (#16).
+            heading = f"## @{author} ({created})"
+            if comment_id is not None:
+                heading += f" comment {comment_id}"
+            lines.append(f"{heading}\n")
             lines.append(body)
             lines.append("")
 
@@ -1140,6 +1148,7 @@ Use `list_source_components` to see the feature components that make up this age
             "\n".join(lines),
             data={
                 "repo": repo, "number": issue_number, "count": len(comments),
+                "comment_ids": comment_ids,
                 "page": page, "next_page": page + 1 if len(comments) == max_results else None,
             },
         )
