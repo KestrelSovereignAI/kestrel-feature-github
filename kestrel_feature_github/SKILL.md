@@ -104,6 +104,8 @@
   - `repo` (string, optional): Repository or 'self' (default: self)
   - `max_results` (integer, optional): Comments per API page (1–100, default 30)
   - `page` (integer, optional): One-based API page. A full page suggests a next page. An empty page ends the list.
+- **Returns**: each comment under a heading `## @author (date) comment <id>`, and `data.comment_ids` in the
+  same order. Cite a comment by that id.
 
 Both issue tools accept `offset` and `content_sha256`. For a large result, concatenate
 `data.content` in order to recover the original JSON. Repeat the same call using
